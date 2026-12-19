@@ -23,15 +23,16 @@ import sounddevice as sd
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1600  # 100 ms frames
-RMS_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.022"))
-SILENCE_SEC = 1.1
-MIN_SPEECH_SEC = 0.45
+RMS_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.006"))
+SILENCE_SEC = 1.0
+MIN_SPEECH_SEC = 0.35
 MAX_UTTERANCE_SEC = 10.0
 
 UI_BASE = "http://127.0.0.1:3000"
 VOICE_BASE = "http://127.0.0.1:3001"
 VOICE_TOKEN = os.environ.get("JARVIS_VOICE_TOKEN", "")
 PAUSE_FLAG = r"D:\Jarvis\data\wake.paused"
+LOG_FILE = r"D:\Jarvis\data\wake.log"
 
 WAKE_RE = re.compile(r"\b(wake|hey|hi|ok|okay)\s*,?\s*jarvis\b", re.IGNORECASE)
 SLEEP_RE = re.compile(
@@ -46,7 +47,13 @@ history = []
 
 
 def log(msg):
-    print(f"[wake] {msg}", flush=True)
+    line = f"[{time.strftime('%H:%M:%S')}] [wake] {msg}"
+    print(line, flush=True)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
 
 
 def fetch_csrf():
