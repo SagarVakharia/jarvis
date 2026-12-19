@@ -35,6 +35,8 @@ $env:JARVIS_VOICE_TOKEN = $script:VoiceToken
 $script:NextProc = $null
 $script:VoiceProc = $null
 $script:OllamaProc = $null
+$script:WakeProc = $null
+$script:WakePauseFlag = 'D:\Jarvis\data\wake.paused'
 
 function Test-PortListening([int]$Port) {
     $line = netstat -ano | findstr "LISTENING" | findstr "127.0.0.1:$Port "
@@ -72,13 +74,24 @@ function Start-NextService {
     $script:NextProc = Start-Process -FilePath $NodeExe -ArgumentList 'node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3000' -WorkingDirectory $AppDir -PassThru -WindowStyle Hidden
 }
 
+function Start-WakeService {
+    if ($script:WakeProc -and -not $script:WakeProc.HasExited) { return }
+    if (-not (Test-Path $VoicePy)) { return }
+    $env:JARVIS_VOICE_TOKEN = $script:VoiceToken
+    $script:WakeProc = Start-Process -FilePath $VoicePy -ArgumentList "$AppDir\scripts\wake-daemon.py" -PassThru -WindowStyle Hidden
+}
+
 function Ensure-AllServices {
     Start-OllamaService
     Start-VoiceService
     Start-NextService
+    Start-WakeService
 }
 
 function Stop-ManagedServices {
+    if ($script:WakeProc -and -not $script:WakeProc.HasExited) {
+        Stop-Process -Id $script:WakeProc.Id -Force -ErrorAction SilentlyContinue
+    }
     if ($script:NextProc -and -not $script:NextProc.HasExited) {
         Stop-Process -Id $script:NextProc.Id -Force -ErrorAction SilentlyContinue
     }
@@ -161,6 +174,7 @@ $tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $itemOpen = $menu.Items.Add('Open Jarvis (Ctrl+Shift+J)')
+$itemWakeToggle = $menu.Items.Add('Pause Wake Mic')
 $itemRestart = $menu.Items.Add('Restart Services')
 $itemPanic = $menu.Items.Add('PANIC STOP (Ctrl+Alt+Shift+K)')
 [void]$menu.Items.Add('-')
@@ -169,6 +183,17 @@ $tray.ContextMenuStrip = $menu
 
 $itemOpen.add_Click({ Start-Process 'http://127.0.0.1:3000' })
 $tray.add_DoubleClick({ Start-Process 'http://127.0.0.1:3000' })
+$itemWakeToggle.add_Click({
+    if (Test-Path $script:WakePauseFlag) {
+        Remove-Item $script:WakePauseFlag -Force -ErrorAction SilentlyContinue
+        $itemWakeToggle.Text = 'Pause Wake Mic'
+        $tray.ShowBalloonTip(1500, 'Jarvis Wake Mic', 'Listening for "Wake Jarvis".', [System.Windows.Forms.ToolTipIcon]::Info)
+    } else {
+        New-Item -ItemType File -Path $script:WakePauseFlag -Force | Out-Null
+        $itemWakeToggle.Text = 'Resume Wake Mic'
+        $tray.ShowBalloonTip(1500, 'Jarvis Wake Mic', 'Paused.', [System.Windows.Forms.ToolTipIcon]::Warning)
+    }
+})
 $itemRestart.add_Click({
     Stop-ManagedServices
     Start-Sleep -Seconds 1
