@@ -22,6 +22,7 @@ TOKEN = os.environ.get("JARVIS_VOICE_TOKEN", "")
 
 KOKORO_MODEL = r"D:\Jarvis\models\voice\kokoro-v1.0.int8.onnx"
 KOKORO_VOICES = r"D:\Jarvis\models\voice\voices-v1.0.bin"
+WHISPER_MODEL_FAST = r"D:\Jarvis\models\voice\ggml-tiny.en-q5_1.bin"
 WHISPER_MODEL = r"D:\Jarvis\models\voice\ggml-base.en-q5_1.bin"
 WHISPER_BIN_CANDIDATES = [
     r"D:\Jarvis\tools\whisper\whisper-cli.exe",
@@ -64,21 +65,27 @@ def pcm_float_to_wav_bytes(samples, sample_rate):
     return buf.getvalue()
 
 
+def get_whisper_model():
+    if os.path.isfile(WHISPER_MODEL_FAST):
+        return WHISPER_MODEL_FAST
+    return WHISPER_MODEL
+
+
 def transcribe_wav_bytes(wav_bytes):
     exe = find_whisper_bin()
     if not exe:
         raise RuntimeError("whisper.cpp binary not found in D:\\Jarvis\\tools\\whisper\\")
-    if not os.path.isfile(WHISPER_MODEL):
-        raise RuntimeError("Whisper model not found at D:\\Jarvis\\models\\voice\\ggml-base.en-q5_1.bin")
+    model_path = get_whisper_model()
+    if not os.path.isfile(model_path):
+        raise RuntimeError("No Whisper model found in D:\\Jarvis\\models\\voice\\")
 
-    # Use short-lived RAM-cleared temp file only inside D:\Jarvis\tmp if needed
-    # (removed immediately in finally block; zero persistent audio history).
+    # Use short-lived temp file cleared with zeros in finally block (zero persistent audio history).
     fd, tmp_path = tempfile.mkstemp(suffix=".wav", prefix="jvs_")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(wav_bytes)
         proc = subprocess.run(
-            [exe, "-m", WHISPER_MODEL, "-f", tmp_path, "-nt", "-np", "-t", "4", "-l", "en"],
+            [exe, "-m", model_path, "-f", tmp_path, "-nt", "-np", "-t", "4", "-l", "en"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -122,7 +129,8 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "ttsLoaded": _kokoro is not None,
                 "ttsModelReady": os.path.isfile(KOKORO_MODEL) and os.path.isfile(KOKORO_VOICES),
-                "sttReady": find_whisper_bin() is not None and os.path.isfile(WHISPER_MODEL),
+                "sttReady": find_whisper_bin() is not None and os.path.isfile(get_whisper_model()),
+                "sttModel": os.path.basename(get_whisper_model()),
             })
         self._send_json(404, {"error": "Not found"})
 
