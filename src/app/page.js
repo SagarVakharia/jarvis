@@ -66,10 +66,6 @@ export default function JarvisHome() {
   useEffect(() => {
     loadSession();
     loadAudit();
-    const timer = setInterval(() => {
-      loadSession();
-    }, 10000);
-    return () => clearInterval(timer);
   }, [loadSession, loadAudit]);
 
   useEffect(() => {
@@ -164,7 +160,9 @@ export default function JarvisHome() {
       });
       const data = await res.json();
       if (res.ok && data.text) {
-        setInput((prev) => (prev ? `${prev} ${data.text}` : data.text));
+        setBusy(false);
+        await submitPrompt(data.text);
+        return;
       } else {
         setMessages((prev) => [
           ...prev,
@@ -181,10 +179,9 @@ export default function JarvisHome() {
     }
   }
 
-  async function sendMessage(e) {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy || !csrfToken) return;
+  async function submitPrompt(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || !csrfToken) return;
     setInput('');
     setBusy(true);
 
@@ -236,7 +233,14 @@ export default function JarvisHome() {
     } finally {
       setBusy(false);
       loadAudit();
+      loadSession();
     }
+  }
+
+  async function sendMessage(e) {
+    e.preventDefault();
+    if (busy) return;
+    await submitPrompt(input);
   }
 
   async function handleApproval(decision) {
