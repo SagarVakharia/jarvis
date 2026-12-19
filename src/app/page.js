@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { encodeWav16kMono } from '../lib/audio-wav.js';
 
 export default function JarvisHome() {
   const [csrfToken, setCsrfToken] = useState('');
@@ -21,7 +22,12 @@ export default function JarvisHome() {
   const [pending, setPending] = useState(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const bottomRef = useRef(null);
+  const audioRef = useRef(null);
+  const recStateRef = useRef(null);
 
   const loadAudit = useCallback(async () => {
     try {
@@ -70,6 +76,111 @@ export default function JarvisHome() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  async function speakText(text) {
+    if (!text || !csrfToken) return;
+    // Auto mic-mute while TTS plays to prevent self-trigger loop
+    if (recStateRef.current) stopListening(false);
+    try {
+      setSpeaking(true);
+      const res = await fetch('/api/voice/tts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-jarvis-csrf': csrfToken,
+        },
+        body: JSON.stringify({ text: text.slice(0, 1200) }),
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        setSpeaking(false);
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        setSpeaking(false);
+      };
+      await audio.play();
+    } catch {
+      setSpeaking(false);
+    }
+  }
+
+  async function toggleMic() {
+    if (speaking || busy) return;
+    if (listening) {
+      await stopListening(true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      processor.onaudioprocess = (ev) => {
+        chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      processor.connect(ctx.destination);
+      recStateRef.current = { stream, ctx, source, processor, chunks };
+      setListening(true);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        { role: 'system', content: `Mic error: ${err.message}` },
+      ]);
+    }
+  }
+
+  async function stopListening(transcribe) {
+    const state = recStateRef.current;
+    recStateRef.current = null;
+    setListening(false);
+    if (!state) return;
+    try {
+      state.processor.disconnect();
+      state.source.disconnect();
+      state.stream.getTracks().forEach((t) => t.stop());
+      const sampleRate = state.ctx.sampleRate;
+      await state.ctx.close();
+      if (!transcribe || state.chunks.length === 0) return;
+
+      const wavBuf = encodeWav16kMono(state.chunks, sampleRate);
+      setBusy(true);
+      const res = await fetch('/api/voice/stt', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'audio/wav',
+          'x-jarvis-csrf': csrfToken,
+        },
+        body: wavBuf,
+      });
+      const data = await res.json();
+      if (res.ok && data.text) {
+        setInput((prev) => (prev ? `${prev} ${data.text}` : data.text));
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          { role: 'system', content: `STT: ${data.error || 'No speech detected.'}` },
+        ]);
+      }
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        { role: 'system', content: `STT error: ${err.message}` },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function sendMessage(e) {
     e.preventDefault();
     const text = input.trim();
@@ -113,6 +224,9 @@ export default function JarvisHome() {
         if (data.pendingApproval) {
           setPending(data.pendingApproval);
         }
+        if (speakReplies && data.reply) {
+          speakText(data.reply);
+        }
       }
     } catch (err) {
       setMessages((prev) => [
@@ -128,6 +242,14 @@ export default function JarvisHome() {
   async function handleApproval(decision) {
     if (!pending || !csrfToken) return;
     const current = pending;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (recStateRef.current) {
+      stopListening(false);
+    }
+    setSpeaking(false);
     setPending(null);
     try {
       const res = await fetch('/api/approve', {
@@ -175,6 +297,14 @@ export default function JarvisHome() {
 
   async function handlePanic() {
     if (!csrfToken) return;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (recStateRef.current) {
+      stopListening(false);
+    }
+    setSpeaking(false);
     setPending(null);
     setBusy(false);
     const res = await fetch('/api/panic', {
@@ -243,6 +373,23 @@ export default function JarvisHome() {
           </div>
 
           <form className="composer" onSubmit={sendMessage}>
+            <button
+              className={`btn ${listening ? 'panic' : ''}`}
+              type="button"
+              onClick={toggleMic}
+              disabled={busy || speaking}
+              title="Push-to-Talk (local whisper.cpp on CPU)"
+            >
+              {listening ? 'Stop Mic' : speaking ? 'Speaking...' : 'Mic'}
+            </button>
+            <button
+              className={`btn ${speakReplies ? 'primary' : ''}`}
+              type="button"
+              onClick={() => setSpeakReplies((v) => !v)}
+              title="Toggle Kokoro-82M CPU TTS replies"
+            >
+              {speakReplies ? 'TTS On' : 'TTS Off'}
+            </button>
             <input
               type="text"
               value={input}

@@ -6,6 +6,7 @@ const csp = [
   isDev ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
   "font-src 'self' data:",
   isDev ? "connect-src 'self' ws://127.0.0.1:3000 http://127.0.0.1:3000" : "connect-src 'self'",
   "frame-ancestors 'none'",
