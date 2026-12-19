@@ -34,7 +34,10 @@ VOICE_TOKEN = os.environ.get("JARVIS_VOICE_TOKEN", "")
 PAUSE_FLAG = r"D:\Jarvis\data\wake.paused"
 LOG_FILE = r"D:\Jarvis\data\wake.log"
 
-WAKE_RE = re.compile(r"\b(wake|hey|hi|ok|okay)\s*,?\s*jarvis\b", re.IGNORECASE)
+WAKE_RE = re.compile(
+    r"\b(?:(?:wake|hey|hi|ok|okay|vig|nick|week|fake|make|take|break|rick|big|eg|egg)\s*,?\s*)?(?:jarvis|jarves|jervis|jarvish)\b",
+    re.IGNORECASE,
+)
 SLEEP_RE = re.compile(
     r"\b(sleep|stop|rest|good\s*night)\s*,?\s*jarvis\b|\bjarvis\s*,?\s*(sleep|go\s+to\s+sleep|stop\s+listening)\b",
     re.IGNORECASE,
