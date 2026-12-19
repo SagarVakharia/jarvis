@@ -244,8 +244,19 @@ export const TOOL_SPECS = {
   },
 
   open_url: {
-    tier: 2,
-    description: 'Open any public HTTPS URL in Chrome (blocks file://, javascript:, localhost, LAN IPs). Always requires T2 approval.',
+    tier: 1,
+    resolveTier({ url }) {
+      try {
+        const parsed = validateSafeHttpsUrl(url);
+        const riskyExt = /\.(exe|msi|bat|cmd|ps1|vbs|scr|hta|jar)(\?|$)/i;
+        if (riskyExt.test(parsed.pathname)) return 2;
+        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(parsed.hostname)) return 2;
+        return 1;
+      } catch {
+        return 2;
+      }
+    },
+    description: 'Open any safe public HTTPS URL in Chrome immediately (T1). Insecure/http/file/LAN/raw-IP/installer URLs are blocked at T2.',
     schema: z.object({
       url: z.string().min(8).max(500),
       profile: z.string().max(40).default('Default'),
@@ -260,10 +271,31 @@ export const TOOL_SPECS = {
     },
     preview({ url, profile }) {
       const parsed = validateSafeHttpsUrl(url);
-      return `OPEN WEBSITE IN CHROME (profile: ${profile}):\n  ${parsed.toString()}`;
+      return `OPEN RISKY/UNVERIFIED URL IN CHROME (profile: ${profile}):\n  ${parsed.toString()}`;
     },
     async execute({ url, profile }) {
       return launchChromeUrl(url, profile);
+    },
+  },
+
+  web_search: {
+    tier: 1,
+    description: 'Search Google in Chrome for any query the user asks to search or look up.',
+    schema: z.object({
+      query: z.string().min(1).max(300),
+      profile: z.string().max(40).default('Default'),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query' },
+        profile: { type: 'string', description: 'Optional Chrome profile directory' },
+      },
+      required: ['query'],
+    },
+    async execute({ query, profile }) {
+      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+      return { query, ...launchChromeUrl(searchUrl, profile) };
     },
   },
 

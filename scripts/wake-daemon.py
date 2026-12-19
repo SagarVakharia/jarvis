@@ -35,7 +35,7 @@ PAUSE_FLAG = r"D:\Jarvis\data\wake.paused"
 LOG_FILE = r"D:\Jarvis\data\wake.log"
 
 WAKE_RE = re.compile(
-    r"\b(?:(?:wake|hey|hi|ok|okay|vig|nick|week|fake|make|take|break|rick|big|eg|egg)\s*,?\s*)?(?:jarvis|jarves|jervis|jarvish)\b",
+    r"\b(?:(?:wake|hey|hi|ok|okay|vig|nick|week|fake|make|take|break|rick|big|eg|egg)\s*,?\s*)?(?:jarvis|jarves|jervis|jarvish|javis|javice|jarvice|jarvys)\b",
     re.IGNORECASE,
 )
 SLEEP_RE = re.compile(
