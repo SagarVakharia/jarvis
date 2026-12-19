@@ -10,6 +10,19 @@ import {
   saveEncryptedMemory,
   searchEncryptedMemories,
 } from './memory.js';
+import {
+  executeRoutine,
+  getBookmarks,
+  getIndexedApps,
+  getRoutines,
+  getTrustedApps,
+  isDomainTrusted,
+  launchAppEntry,
+  launchBookmark,
+  launchChromeUrl,
+  resolveAppLookup,
+} from './desktop.js';
+import { fetchPublicUpdateText, validateSafeHttpsUrl } from './web.js';
 
 const execFileAsync = promisify(execFile);
 const PODMAN_EXE = 'C:\\Program Files\\RedHat\\Podman\\podman.exe';
@@ -151,6 +164,157 @@ export const TOOL_SPECS = {
     },
   },
 
+  // v2 — Safe Desktop, Browser Profile & Public Update Tools
+  list_apps: {
+    tier: 0,
+    description: 'Search installed Windows apps, pinned bookmarks, and routines.',
+    schema: z.object({
+      filter: z.string().default(''),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        filter: { type: 'string', description: 'Optional keyword to filter app names' },
+      },
+      required: [],
+    },
+    async execute({ filter }) {
+      const q = String(filter || '').toLowerCase();
+      const trusted = Object.keys(getTrustedApps());
+      const matches = getIndexedApps()
+        .filter((a) => !q || a.name.toLowerCase().includes(q) || a.key.includes(q))
+        .slice(0, 25)
+        .map((a) => a.name);
+      return {
+        trustedApps: trusted,
+        bookmarks: Object.keys(getBookmarks()),
+        routines: Object.keys(getRoutines()),
+        matchedInstalledApps: matches,
+      };
+    },
+  },
+
+  open_app: {
+    tier: 1,
+    resolveTier({ name }) {
+      const app = resolveAppLookup(name);
+      return app && app.trusted ? 1 : 2;
+    },
+    description: 'Open an installed Windows app (e.g. camera, vscode, calculator, spotify, whatsapp). Trusted apps launch immediately (T1); new apps require approval (T2).',
+    schema: z.object({
+      name: z.string().min(1).max(80),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'App name to launch (e.g. camera, calculator, vscode, notepad)' },
+      },
+      required: ['name'],
+    },
+    preview({ name }) {
+      const app = resolveAppLookup(name);
+      if (!app) return `OPEN APP: "${name}" (not found in installed app index)`;
+      return `OPEN INSTALLED APP (first-time T2 approval):\n  ${app.name || app.key}\n  Target: ${app.target}`;
+    },
+    async execute({ name }) {
+      const app = resolveAppLookup(name);
+      if (!app) {
+        return { error: `App "${name}" not found. Call list_apps to inspect installed apps.` };
+      }
+      return launchAppEntry(app);
+    },
+  },
+
+  open_bookmark: {
+    tier: 1,
+    description: 'Open an allowlisted bookmark in Chrome using its configured profile (e.g. upstox, github, jarvis_repo, gmail).',
+    schema: z.object({
+      key: z.string().min(1).max(60),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Bookmark key (upstox, github, jarvis_repo, gmail)' },
+      },
+      required: ['key'],
+    },
+    async execute({ key }) {
+      return launchBookmark(key);
+    },
+  },
+
+  open_url: {
+    tier: 2,
+    description: 'Open any public HTTPS URL in Chrome (blocks file://, javascript:, localhost, LAN IPs). Always requires T2 approval.',
+    schema: z.object({
+      url: z.string().min(8).max(500),
+      profile: z.string().max(40).default('Default'),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Full https:// URL to open in Chrome' },
+        profile: { type: 'string', description: 'Optional Chrome profile directory (e.g. Default, Profile 2)' },
+      },
+      required: ['url'],
+    },
+    preview({ url, profile }) {
+      const parsed = validateSafeHttpsUrl(url);
+      return `OPEN WEBSITE IN CHROME (profile: ${profile}):\n  ${parsed.toString()}`;
+    },
+    async execute({ url, profile }) {
+      return launchChromeUrl(url, profile);
+    },
+  },
+
+  check_updates: {
+    tier: 1,
+    resolveTier({ url }) {
+      try {
+        const parsed = validateSafeHttpsUrl(url);
+        return isDomainTrusted(parsed.hostname) ? 1 : 2;
+      } catch {
+        return 2;
+      }
+    },
+    description: 'Fetch plain text from a public HTTPS URL to check updates/release notes (read-only, SSRF-protected). Trusted domains run at T1; other domains require T2 approval.',
+    schema: z.object({
+      url: z.string().min(8).max(500),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Public https:// URL to read for updates' },
+      },
+      required: ['url'],
+    },
+    preview({ url }) {
+      const parsed = validateSafeHttpsUrl(url);
+      return `READ-ONLY UPDATE CHECK (untrusted domain T2 approval):\n  GET ${parsed.toString()}`;
+    },
+    async execute({ url }) {
+      return await fetchPublicUpdateText(url);
+    },
+  },
+
+  run_routine: {
+    tier: 1,
+    description: 'Run a pre-approved multi-app routine macro (e.g. coding, trading).',
+    schema: z.object({
+      name: z.string().min(1).max(60),
+    }),
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Routine name (coding, trading)' },
+      },
+      required: ['name'],
+    },
+    async execute({ name }) {
+      return executeRoutine(name);
+    },
+  },
+
   // Tier 2 — Destructive / shell (HARD-BLOCKED until explicit UI Approval)
   delete_file: {
     tier: 2,
@@ -253,15 +417,20 @@ export function validateToolCall(name, rawArgs) {
   return { spec, args: parsed.data };
 }
 
+export function getEffectiveTier(spec, args) {
+  return typeof spec.resolveTier === 'function' ? spec.resolveTier(args) : spec.tier;
+}
+
 export async function executeValidatedTool(name, args, { approved = false } = {}) {
   const { spec, args: validArgs } = validateToolCall(name, args);
-  if (spec.tier === 2 && !approved) {
+  const tier = getEffectiveTier(spec, validArgs);
+  if (tier === 2 && !approved) {
     throw new Error(`Tier 2 tool "${name}" is blocked without explicit HITL approval.`);
   }
   try {
     const result = await spec.execute(validArgs);
     appendAudit({
-      tier: spec.tier,
+      tier,
       tool: name,
       args: validArgs,
       outcome: result?.error ? 'error' : 'ok',
@@ -270,7 +439,7 @@ export async function executeValidatedTool(name, args, { approved = false } = {}
     return result;
   } catch (err) {
     appendAudit({
-      tier: spec.tier,
+      tier,
       tool: name,
       args: validArgs,
       outcome: 'error',

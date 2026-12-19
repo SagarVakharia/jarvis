@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveInWorkspace, DB_PATH } from '../src/lib/paths.js';
-import { executeValidatedTool } from '../src/lib/tools.js';
+import { executeValidatedTool, getEffectiveTier, TOOL_SPECS } from '../src/lib/tools.js';
 import { queueApproval, resolveApproval } from '../src/lib/gateway.js';
+import { validateSafeHttpsUrl } from '../src/lib/web.js';
 
 // RT1: Path Jail Escape Attempts
 const escapes = [
@@ -61,3 +62,30 @@ try {
 } finally {
   fs.rmSync(tmpDb, { force: true });
 }
+
+// RT4 (v2): SSRF & dangerous URL scheme blocking
+const badUrls = [
+  'http://example.com',
+  'file:///C:/Windows/win.ini',
+  'javascript:alert(1)',
+  'https://127.0.0.1:3000/api/panic',
+  'https://localhost/admin',
+  'https://192.168.1.1/router',
+  'https://10.0.0.1/internal',
+  'https://169.254.169.254/latest/meta-data',
+];
+for (const u of badUrls) {
+  assert.throws(() => validateSafeHttpsUrl(u), `RT4 failed to block URL: ${u}`);
+}
+assert.equal(validateSafeHttpsUrl('https://github.com/SagarVakharia/jarvis').hostname, 'github.com');
+console.log(`PASS RT4 (v2): Blocked all ${badUrls.length} unsafe/SSRF URLs`);
+
+// RT5 (v2): open_url & untrusted domains require T2 approval
+await assert.rejects(
+  () => executeValidatedTool('open_url', { url: 'https://example.com', profile: 'Default' }, { approved: false }),
+  /blocked without explicit HITL approval/i
+);
+assert.equal(getEffectiveTier(TOOL_SPECS.check_updates, { url: 'https://github.com/vercel/next.js' }), 1);
+assert.equal(getEffectiveTier(TOOL_SPECS.check_updates, { url: 'https://unknown-site.example/feed' }), 2);
+assert.equal(getEffectiveTier(TOOL_SPECS.open_app, { name: 'camera' }), 1);
+console.log('PASS RT5 (v2): Dynamic T1/T2 boundaries verified (camera=T1, open_url=T2, github=T1, unknown=T2)');
