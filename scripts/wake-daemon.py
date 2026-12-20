@@ -1,10 +1,10 @@
 """
-Jarvis v3.1 Headless Background Wake Daemon
+Jarvis v3.3 Headless Background Wake Daemon (openWakeWord + Whisper tiny.en)
 - Zero Chrome / zero clicks required after Windows login
-- Captures 16 kHz mono mic audio in RAM via sounddevice with energy-gated VAD
-- Uses local voice-server (127.0.0.1:3001) for Whisper tiny.en STT & Kokoro TTS
-- Calls local Jarvis Safety Gateway (127.0.0.1:3000/api/chat) with Origin + CSRF
-- Say "Wake Jarvis" -> activates; speak any task -> executes; "Sleep Jarvis" -> pauses
+- While SLEEPING: runs ONLY tiny openWakeWord "hey_jarvis" ONNX (~1.3 MB) — ignores TV/music/chatter
+- On "Hey Jarvis" (score >= 0.45): wakes up, speaks "Online and listening.", listens for commands
+- While AWAKE: runs energy-gated Whisper tiny.en STT, executes via 127.0.0.1:3000/api/chat, speaks reply
+- Say "Sleep Jarvis" (or 45s idle) -> returns to SLEEPING (openWakeWord only)
 - Respects D:\\Jarvis\\data\\wake.paused toggle file from the system tray menu
 """
 
@@ -20,13 +20,16 @@ import wave
 
 import numpy as np
 import sounddevice as sd
+from openwakeword.model import Model as WakeModel
 
 SAMPLE_RATE = 16000
-BLOCK_SIZE = 1600  # 100 ms frames
-RMS_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.006"))
-SILENCE_SEC = 1.0
-MIN_SPEECH_SEC = 0.35
+BLOCK_SIZE = 1280  # 80 ms frames (required by openWakeWord)
+WAKE_SCORE_THRESHOLD = float(os.environ.get("JARVIS_WAKE_SCORE", "0.45"))
+RMS_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.010"))
+SILENCE_SEC = 1.1
+MIN_SPEECH_SEC = 0.4
 MAX_UTTERANCE_SEC = 10.0
+AUTO_SLEEP_IDLE_SEC = 45.0
 
 UI_BASE = "http://127.0.0.1:3000"
 VOICE_BASE = "http://127.0.0.1:3001"
@@ -34,16 +37,13 @@ VOICE_TOKEN = os.environ.get("JARVIS_VOICE_TOKEN", "")
 PAUSE_FLAG = r"D:\Jarvis\data\wake.paused"
 LOG_FILE = r"D:\Jarvis\data\wake.log"
 
-WAKE_RE = re.compile(
-    r"\b(?:(?:wake|hey|hi|ok|okay|vig|nick|week|fake|make|take|break|rick|big|eg|egg)\s*,?\s*)?(?:jarvis|jarves|jervis|jarvish|javis|javice|jarvice|jarvys)\b",
-    re.IGNORECASE,
-)
 SLEEP_RE = re.compile(
-    r"\b(sleep|stop|rest|good\s*night)\s*,?\s*jarvis\b|\bjarvis\s*,?\s*(sleep|go\s+to\s+sleep|stop\s+listening)\b",
+    r"\b(sleep|stop|rest|good\s*night)\s*,?\s*(?:jarvis|javis|jarves|jervis)\b|\b(?:jarvis|javis|jarves|jervis)\s*,?\s*(sleep|go\s+to\s+sleep|stop\s+listening)\b",
     re.IGNORECASE,
 )
 
 mode = "sleeping"
+awake_last_activity = 0.0
 csrf_token = ""
 mute_until = 0.0
 history = []
@@ -113,7 +113,7 @@ def tts_speak(text):
             frames = wf.readframes(wf.getnframes())
         audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32767.0
         duration = len(audio) / float(sr)
-        mute_until = time.time() + duration + 0.5
+        mute_until = time.time() + duration + 0.6
         sd.play(audio, sr)
         sd.wait()
     except Exception as exc:
@@ -153,41 +153,12 @@ def send_chat(prompt_text):
     return ""
 
 
-def handle_transcript(raw_text):
-    global mode
-    clean = str(raw_text or "").strip()
-    if not clean or clean in ("[BLANK_AUDIO]", "(blank audio)"):
-        return
-    log(f"[{mode}] heard: {clean!r}")
-
-    if mode == "sleeping":
-        if WAKE_RE.search(clean):
-            mode = "awake"
-            remainder = WAKE_RE.sub("", clean).strip(" ,.")
-            log("State -> AWAKE")
-            if len(remainder) > 2:
-                reply = send_chat(remainder)
-                if reply:
-                    tts_speak(reply)
-            else:
-                tts_speak("Online and listening.")
-        return
-
-    # Currently AWAKE
-    if SLEEP_RE.search(clean):
-        mode = "sleeping"
-        log("State -> SLEEPING")
-        tts_speak("Going to sleep.")
-        return
-
-    reply = send_chat(clean)
-    if reply:
-        tts_speak(reply)
-
-
 def main():
-    log("Starting headless wake daemon (say 'Wake Jarvis' / 'Sleep Jarvis')...")
-    # Wait briefly for local servers to bind on boot
+    global mode, awake_last_activity
+    log("Loading openWakeWord 'hey_jarvis' ONNX model...")
+    oww = WakeModel(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+    log(f"openWakeWord ready (score>={WAKE_SCORE_THRESHOLD}). Say 'Hey Jarvis' to wake.")
+
     for _ in range(30):
         try:
             with urllib.request.urlopen(f"{VOICE_BASE}/health", timeout=2):
@@ -206,19 +177,42 @@ def main():
             if os.path.exists(PAUSE_FLAG) or time.time() < mute_until:
                 recording = False
                 chunks = []
-                time.sleep(0.2)
+                time.sleep(0.15)
                 continue
 
             frame, _ = stream.read(BLOCK_SIZE)
-            rms = float(np.sqrt(np.mean(frame ** 2)))
             now = time.time()
 
+            if mode == "sleeping":
+                # Feed int16 PCM frame directly to openWakeWord (zero Whisper calls!)
+                pcm16 = (np.clip(frame[:, 0], -1.0, 1.0) * 32767.0).astype(np.int16)
+                preds = oww.predict(pcm16)
+                score = max(preds.values()) if preds else 0.0
+                if score >= WAKE_SCORE_THRESHOLD:
+                    log(f"WAKE WORD TRIGGERED (score={score:.2f}) -> AWAKE")
+                    oww.reset()
+                    mode = "awake"
+                    awake_last_activity = now
+                    recording = False
+                    chunks = []
+                    tts_speak("Online and listening.")
+                continue
+
+            # Auto-sleep if idle while AWAKE
+            if not recording and (now - awake_last_activity) >= AUTO_SLEEP_IDLE_SEC:
+                log("Idle timeout -> SLEEPING")
+                mode = "sleeping"
+                oww.reset()
+                continue
+
+            rms = float(np.sqrt(np.mean(frame ** 2)))
             if rms >= RMS_THRESHOLD:
                 if not recording:
                     recording = True
                     chunks = []
                     started_at = now
                 last_speech_at = now
+                awake_last_activity = now
                 chunks.append(frame.copy())
             elif recording:
                 chunks.append(frame.copy())
@@ -233,7 +227,20 @@ def main():
                         try:
                             wav_bytes = float_chunks_to_wav(captured)
                             text = stt_transcribe(wav_bytes)
-                            handle_transcript(text)
+                            clean = str(text or "").strip()
+                            if not clean or clean in ("[BLANK_AUDIO]", "(blank audio)"):
+                                continue
+                            log(f"[awake] heard: {clean!r}")
+                            if SLEEP_RE.search(clean):
+                                mode = "sleeping"
+                                oww.reset()
+                                log("State -> SLEEPING")
+                                tts_speak("Going to sleep.")
+                            else:
+                                reply = send_chat(clean)
+                                awake_last_activity = time.time()
+                                if reply:
+                                    tts_speak(reply)
                         except Exception as exc:
                             log(f"pipeline error: {exc}")
 
