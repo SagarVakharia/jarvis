@@ -12,9 +12,11 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 
@@ -41,6 +43,75 @@ SLEEP_RE = re.compile(
     r"\b(sleep|stop|rest|good\s*night)\s*,?\s*(?:jarvis|javis|jarves|jervis)\b|\b(?:jarvis|javis|jarves|jervis)\s*,?\s*(sleep|go\s+to\s+sleep|stop\s+listening)\b",
     re.IGNORECASE,
 )
+NOISE_RE = re.compile(r"^\s*([(\[>].*[)\]]?|>>\s*\[?inaudible\]?)\s*$", re.IGNORECASE)
+
+BOOKMARKS_FILE = r"D:\Jarvis\data\bookmarks.json"
+APPS_FILE = r"D:\Jarvis\data\apps.json"
+CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+
+def _load_json(path):
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def try_fast_command(clean_text):
+    """Instant zero-LLM execution (<0.2s) for clear open/search voice commands."""
+    t = clean_text.lower().strip(" .?!,")
+    # Strip polite prefixes
+    t = re.sub(r"^(?:can you|could you|please|would you|hey jarvis|jarvis)\s+", "", t).strip()
+    t = re.sub(r"\s+(?:for me|please|right now|on (?:google )?chrome|in (?:google )?chrome)$", "", t).strip()
+
+    # Search command
+    m_search = re.match(r"^(?:search(?: google)? for|google)\s+(.+)$", t)
+    if m_search:
+        query = m_search.group(1).strip()
+        url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+        exe = CHROME_EXE if os.path.isfile(CHROME_EXE) else r"C:\Windows\explorer.exe"
+        args = [exe, "--profile-directory=Default", url] if exe == CHROME_EXE else [exe, url]
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Searching Google for {query}."
+
+    # Open app or bookmark
+    m_open = re.match(r"^(?:open|launch|start)\s+(?:my\s+|the\s+)?(.+)$", t)
+    if not m_open:
+        return None
+    target = m_open.group(1).strip()
+
+    # Special case: Chrome itself
+    if target in ("chrome", "google chrome", "browser"):
+        if os.path.isfile(CHROME_EXE):
+            subprocess.Popen([CHROME_EXE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return "Opening Google Chrome."
+
+    # Check bookmarks first
+    bookmarks = _load_json(BOOKMARKS_FILE)
+    norm = re.sub(r"[^a-z0-9]+", "_", target).strip("_")
+    if norm in bookmarks:
+        bm = bookmarks[norm]
+        url = bm["url"]
+        profile = bm.get("profile", "Default")
+        if os.path.isfile(CHROME_EXE):
+            subprocess.Popen([CHROME_EXE, f"--profile-directory={profile}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen([r"C:\Windows\explorer.exe", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Opening {target}."
+
+    # Check trusted apps
+    apps = _load_json(APPS_FILE)
+    if norm in apps:
+        app = apps[norm]
+        if app.get("type") == "uri":
+            subprocess.Popen([r"C:\Windows\explorer.exe", app["target"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Opening {target}."
+        if app.get("type") == "exe" and os.path.isfile(app.get("target", "")):
+            subprocess.Popen([app["target"]] + app.get("args", []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Opening {target}."
+
+    return None
 
 mode = "sleeping"
 awake_last_activity = 0.0
@@ -228,7 +299,7 @@ def main():
                             wav_bytes = float_chunks_to_wav(captured)
                             text = stt_transcribe(wav_bytes)
                             clean = str(text or "").strip()
-                            if not clean or clean in ("[BLANK_AUDIO]", "(blank audio)"):
+                            if not clean or clean in ("[BLANK_AUDIO]", "(blank audio)") or NOISE_RE.match(clean):
                                 continue
                             log(f"[awake] heard: {clean!r}")
                             if SLEEP_RE.search(clean):
@@ -237,10 +308,16 @@ def main():
                                 log("State -> SLEEPING")
                                 tts_speak("Going to sleep.")
                             else:
-                                reply = send_chat(clean)
-                                awake_last_activity = time.time()
-                                if reply:
-                                    tts_speak(reply)
+                                fast_reply = try_fast_command(clean)
+                                if fast_reply:
+                                    log(f"[fast] {fast_reply}")
+                                    awake_last_activity = time.time()
+                                    tts_speak(fast_reply)
+                                else:
+                                    reply = send_chat(clean)
+                                    awake_last_activity = time.time()
+                                    if reply:
+                                        tts_speak(reply)
                         except Exception as exc:
                             log(f"pipeline error: {exc}")
 
