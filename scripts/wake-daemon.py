@@ -47,7 +47,10 @@ NOISE_RE = re.compile(r"^\s*([(\[>].*[)\]]?|>>\s*\[?inaudible\]?)\s*$", re.IGNOR
 
 BOOKMARKS_FILE = r"D:\Jarvis\data\bookmarks.json"
 APPS_FILE = r"D:\Jarvis\data\apps.json"
+APP_INDEX_FILE = r"D:\Jarvis\data\app_index.json"
 CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", re.IGNORECASE)
+RISKY_EXT_RE = re.compile(r"\.(exe|msi|bat|cmd|ps1|vbs|scr|hta|jar)(\?|$)", re.IGNORECASE)
 
 
 def _load_json(path):
@@ -110,6 +113,28 @@ def try_fast_command(clean_text):
         if app.get("type") == "exe" and os.path.isfile(app.get("target", "")):
             subprocess.Popen([app["target"]] + app.get("args", []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return f"Opening {target}."
+
+    # Universal fallback 1: ANY installed Windows app in app_index.json (exact then substring)
+    app_index = _load_json(APP_INDEX_FILE)
+    if isinstance(app_index, list):
+        match = next((a for a in app_index if a.get("key") == norm or str(a.get("name", "")).lower() == target), None)
+        if not match:
+            match = next((a for a in app_index if norm and (norm in str(a.get("key", "")) or target in str(a.get("name", "")).lower())), None)
+        if match and match.get("appId"):
+            subprocess.Popen([r"C:\Windows\explorer.exe", f"shell:AppsFolder\\{match['appId']}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Opening {match.get('name', target)}."
+
+    # Universal fallback 2: ANY safe spoken public HTTPS domain (e.g. "open amazon.in")
+    domain_candidate = target.replace(" ", "")
+    if DOMAIN_RE.match(domain_candidate) and not RISKY_EXT_RE.search(domain_candidate):
+        host = domain_candidate.split("/")[0].lower()
+        if host not in ("localhost", "127.0.0.1") and not re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)", host):
+            url = f"https://{domain_candidate}"
+            if os.path.isfile(CHROME_EXE):
+                subprocess.Popen([CHROME_EXE, "--profile-directory=Default", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen([r"C:\Windows\explorer.exe", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Opening {host}."
 
     return None
 
