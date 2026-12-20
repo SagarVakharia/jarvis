@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Jarvis v2 Always-On Daemon (Single-instance System Tray + Watchdog + Global Hotkeys)
 - Ctrl+Shift+J      : Open / summon Jarvis UI (http://127.0.0.1:3000)

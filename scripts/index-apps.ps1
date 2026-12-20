@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
 $DataDir = 'D:\Jarvis\data'
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 
